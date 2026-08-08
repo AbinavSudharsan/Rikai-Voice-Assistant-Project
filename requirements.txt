@@ -1,0 +1,26 @@
+# Stage 1: speech-to-text only.
+#
+# Deliberately no torch here -- faster-whisper runs on CTranslate2, not PyTorch.
+# Torch arrives in Stage 3 with Kokoro, and must come from the cu128 index
+# (Blackwell / sm_120 needs CUDA 12.8+; the default PyPI Windows wheel is CPU-only).
+
+# ctranslate2 >=4.6.3 is what brings CUDA 12.8 / sm_120 support.
+faster-whisper==1.2.1
+ctranslate2>=4.6.3,<5
+
+# Audio capture and WAV I/O.
+sounddevice==0.5.5
+soundfile==0.14.0
+numpy>=2.0
+
+# Global key hook for push-to-talk.
+pynput==1.8.2
+
+# Talks to the local Ollama server. Arrives transitively via huggingface-hub
+# anyway, but we depend on it directly, so it is pinned directly.
+httpx>=0.28
+
+# CUDA runtime DLLs that CTranslate2 links against. See cuda_dlls.py -- these
+# land in site-packages/nvidia/*/bin, which is not on the DLL search path.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
