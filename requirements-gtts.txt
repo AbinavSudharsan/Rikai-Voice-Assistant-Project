@@ -5,18 +5,12 @@
 # but with this enabled the loop as a whole is not offline. Kokoro is the local
 # replacement and drops into the same Speaker interface.
 #
-# Install with --no-deps:
+#     .venv\Scripts\python.exe -m pip install -r requirements-gtts.txt
 #
-#     .venv\Scripts\python.exe -m pip install --no-deps -r requirements-gtts.txt
-#     .venv\Scripts\python.exe -m pip install "requests>=2.27"
-#
-# Why --no-deps: gTTS pins click<8.2, but huggingface-hub (via faster-whisper)
-# requires click>=8.4.2. That pin exists only for the `gtts-cli` command-line
-# tool, which this project never uses -- the Python API needs nothing but
-# requests. Installing normally makes pip either fail to resolve or downgrade
-# click and break faster-whisper.
-#
-# `pip check` will keep reporting the click conflict. That is expected and
-# harmless here.
+# On the `gTTS` branch this needed --no-deps, because gTTS pins click<8.2 while
+# huggingface-hub (via faster-whisper) required click>=8.4.2. This branch has no
+# faster-whisper and therefore no huggingface-hub, so the pin is satisfiable and
+# a plain install works.
 
 gTTS==2.5.4
+requests>=2.27

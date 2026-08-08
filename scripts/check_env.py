@@ -2,7 +2,7 @@
 
 Confirms the GPU path actually works and lists input devices. Exits non-zero if
 CUDA is unavailable -- a silent CPU fallback is the failure mode worth catching
-here, because it is slow but not obviously broken.
+here, because stock Whisper on CPU is slow enough to look broken.
 """
 
 from __future__ import annotations
@@ -12,41 +12,52 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import cuda_dlls  # noqa: E402
+import sounddevice as sd
+import torch
+import whisper
 
-registered = cuda_dlls.register()
-
-import ctranslate2  # noqa: E402
-import sounddevice as sd  # noqa: E402
-
-import config  # noqa: E402
+import config
 
 ok = True
 
 print(f"Python           : {sys.version.split()[0]}")
-print(f"ctranslate2      : {ctranslate2.__version__}")
+print(f"torch            : {torch.__version__}")
+print(f"whisper          : {whisper.__version__}")
+print(f"CUDA available   : {torch.cuda.is_available()}")
 
-major, minor, *_ = (int(p) for p in ctranslate2.__version__.split("."))
-if (major, minor) < (4, 6):
-    print("  ! need >= 4.6.3 for CUDA 12.8 / Blackwell (sm_120) support")
+if torch.cuda.is_available():
+    print(f"CUDA build       : {torch.version.cuda}")
+    print(f"GPU              : {torch.cuda.get_device_name(0)}")
+    major, minor = torch.cuda.get_device_capability(0)
+    total = torch.cuda.get_device_properties(0).total_memory / 1024**3
+    print(f"compute capability: sm_{major}{minor}   VRAM: {total:.1f} GB")
+
+    # Blackwell is sm_120. A torch built without sm_120 kernels will import
+    # fine and then fail or crawl at the first real op, so prove it here.
+    arch_list = torch.cuda.get_arch_list()
+    print(f"torch arch list  : {' '.join(arch_list)}")
+    if f"sm_{major}{minor}" not in arch_list:
+        print(f"  ! torch has no sm_{major}{minor} kernels for this GPU.")
+        print("    Install the CUDA 12.8+ build:")
+        print("      pip install torch --index-url https://download.pytorch.org/whl/cu130")
+        ok = False
+    else:
+        try:
+            x = torch.randn(256, 256, device="cuda", dtype=torch.float16)
+            torch.matmul(x, x).cpu()
+            print("fp16 matmul      : ok")
+        except Exception as exc:  # noqa: BLE001 - want the reason, whatever it is
+            print(f"  ! fp16 matmul failed: {exc}")
+            ok = False
+else:
+    print("  ! torch reports no CUDA device -- it would run on CPU.")
+    print("    Check nvidia-smi, and that torch is the CUDA build (not +cpu).")
     ok = False
 
-print("CUDA DLL dirs    :")
-for d in registered:
-    print(f"  {d}")
-if not registered:
-    print("  (none found -- nvidia-cublas-cu12 / nvidia-cudnn-cu12 not installed?)")
-
-count = ctranslate2.get_cuda_device_count()
-print(f"CUDA devices     : {count}")
-if count < 1:
-    print("  ! CTranslate2 sees no CUDA device. It would fall back to CPU.")
-    print("    Check: nvidia-smi works, and nvidia-cublas-cu12 is installed.")
-    ok = False
-
-print(f"Configured model : {config.WHISPER_MODEL} ({config.DEVICE}/{config.COMPUTE_TYPE})")
-if config.DEVICE == "cuda" and "int8" in config.COMPUTE_TYPE:
-    print("  ! INT8 is disabled on sm_120 (Blackwell). Use float16.")
+print(f"\nConfigured model : {config.WHISPER_MODEL} ({config.DEVICE}/{config.COMPUTE_TYPE})")
+if config.WHISPER_MODEL not in whisper.available_models():
+    print(f"  ! not a stock Whisper checkpoint. Available:")
+    print(f"    {', '.join(whisper.available_models())}")
     ok = False
 
 print("\nInput devices:")

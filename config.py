@@ -12,18 +12,21 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 # --- Speech-to-text -------------------------------------------------------
 
-# Built-in faster-whisper shorthand; resolves to Systran/faster-distil-whisper-large-v3
-# on Hugging Face and downloads on first use (~1.5 GB).
-#   "distil-large-v3.5" -> newer, slightly better, also a built-in shorthand
-#   "small.en"          -> ~0.6 GB if you need more VRAM headroom
-#   "large-v3"          -> best accuracy, ~3.1 GB, will not co-reside with llama3.1
-WHISPER_MODEL = "distil-large-v3"
+# Stock OpenAI Whisper checkpoint name. Downloads on first use into MODEL_CACHE_DIR.
+#
+# There are no distil models here -- those ship in Hugging Face format and stock
+# Whisper only loads its own .pt checkpoints. The lineup is:
+#   tiny(.en) base(.en) small(.en) medium(.en) large-v1 large-v2 large-v3 turbo
+#
+# See the measured VRAM table in the README before changing this: llama3.1
+# already occupies ~5.3 GB of the 8 GB card.
+WHISPER_MODEL = "small.en"
 
 DEVICE = "cuda"
 
-# NOTE: must stay float16 on this machine. The RTX 5050 is Blackwell (sm_120),
-# and CTranslate2 disables INT8 on sm_120 (upstream PR #1937), so the usual
-# "int8_float16" speed trick will error out or fall back to CPU.
+# "float16" or "float32". Unlike the faster-whisper branch there is no int8
+# option, and no Blackwell/sm_120 caveat -- this is plain PyTorch autocast, so
+# fp16 works normally on this card.
 COMPUTE_TYPE = "float16"
 
 # Whisper is trained on 30 s windows of 16 kHz mono audio. Feeding it exactly
@@ -31,15 +34,20 @@ COMPUTE_TYPE = "float16"
 SAMPLE_RATE = 16000
 CHANNELS = 1
 
+# None = greedy decoding (fastest). An integer runs beam search: better on hard
+# audio, meaningfully slower on stock Whisper.
 BEAM_SIZE = 5
-# Pinning the language skips ~200 ms of detection per utterance. Set to None to
-# auto-detect if you want multilingual input.
+# Pinning the language skips the detection pass. Set to None to auto-detect if
+# you want multilingual input -- but ".en" models only accept "en" or None.
 LANGUAGE = "en"
-# Trims leading/trailing silence before decoding, which cuts hallucinated text
-# on near-empty clips.
-VAD_FILTER = True
 
-# Keep model weights inside the project instead of ~/.cache/huggingface.
+# Stock Whisper has no VAD, and hallucinates confident sentences from silence --
+# "Thank you." and "Thanks for watching!" are the classic ones. Utterances whose
+# RMS falls below this are dropped without ever reaching the model.
+# Reference points measured on this mic: silence ~0.0004, normal speech ~0.02-0.1.
+SILENCE_RMS_THRESHOLD = 0.005
+
+# Keep model weights inside the project instead of ~/.cache.
 MODEL_CACHE_DIR = PROJECT_ROOT / "models"
 
 # --- Language model -------------------------------------------------------

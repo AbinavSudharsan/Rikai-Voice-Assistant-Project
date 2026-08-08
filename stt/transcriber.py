@@ -1,7 +1,18 @@
-"""faster-whisper wrapper.
+"""OpenAI's reference Whisper implementation (the `openai-whisper` package).
 
-The CUDA DLL shim has to run before ctranslate2 is pulled in, so `cuda_dlls` is
-imported first and deliberately kept above the faster_whisper import.
+This is the stock PyTorch model rather than the CTranslate2 reimplementation.
+Differences that actually matter here:
+
+* No CUDA DLL shim needed -- torch ships and loads its own CUDA runtime, so the
+  `cuda_dlls` dance that faster-whisper required is gone.
+* No ffmpeg needed either, but only because we hand `transcribe()` a numpy array
+  directly. `whisper.load_audio()` on a file path *does* shell out to ffmpeg.
+* No distil models. Those are published in Hugging Face format and stock Whisper
+  only loads its own `.pt` checkpoints, so the model choice changes -- see
+  WHISPER_MODEL in config.py.
+* No built-in VAD, which is why SILENCE_RMS_THRESHOLD exists below: stock Whisper
+  is notorious for inventing text ("Thank you.", "Thanks for watching!") when fed
+  near-silence.
 """
 
 from __future__ import annotations
@@ -10,14 +21,10 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
+import torch
+import whisper
 
-import cuda_dlls
-
-cuda_dlls.register()
-
-from faster_whisper import WhisperModel  # noqa: E402  (must follow register())
-
-import config  # noqa: E402
+import config
 
 
 @dataclass
@@ -45,32 +52,42 @@ class Transcriber:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
+        self.fp16 = compute_type == "float16" and device == "cuda"
+
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError(
+                "config.DEVICE is 'cuda' but torch reports no CUDA device. "
+                "Check nvidia-smi and that the CUDA build of torch is installed:\n"
+                "  pip install torch --index-url https://download.pytorch.org/whl/cu130"
+            )
 
         config.MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         # Loading takes seconds, so it happens once at startup rather than per
         # utterance.
-        self.model = WhisperModel(
-            model_name,
-            device=device,
-            compute_type=compute_type,
-            download_root=str(config.MODEL_CACHE_DIR),
+        self.model = whisper.load_model(
+            model_name, device=device, download_root=str(config.MODEL_CACHE_DIR)
         )
+
+    def _decode_options(self) -> dict:
+        return {
+            "language": config.LANGUAGE,
+            "fp16": self.fp16,
+            # Greedy when beam_size is None; a beam is slower but steadier.
+            "beam_size": config.BEAM_SIZE,
+            # Stops the decoder feeding its own previous output back in, which
+            # is what turns one hallucination into a repeating loop.
+            "condition_on_previous_text": False,
+        }
 
     def warmup(self) -> float:
         """Run one throwaway inference to absorb the first-call cost.
 
-        Measured on this box: the first transcription costs ~9 s while CUDA
-        autotunes kernels, then settles to ~0.35 s. Without this, that 9 s lands
-        on the user's first real utterance and reads as a broken assistant.
+        The first CUDA inference pays for kernel autotuning and lazy module
+        loading. Without this it lands on the user's first real utterance.
         """
         start = time.perf_counter()
         silence = np.zeros(config.SAMPLE_RATE, dtype=np.float32)
-        segments, _ = self.model.transcribe(
-            silence, beam_size=config.BEAM_SIZE, language=config.LANGUAGE
-        )
-        # VAD is off here on purpose -- it would skip decoding on pure silence
-        # and leave the kernels uncompiled, defeating the point.
-        list(segments)
+        self.model.transcribe(silence, **self._decode_options())
         return time.perf_counter() - start
 
     def transcribe(self, audio: np.ndarray) -> Transcript:
@@ -78,20 +95,24 @@ class Transcriber:
         audio_seconds = len(audio) / config.SAMPLE_RATE
 
         start = time.perf_counter()
-        segments, info = self.model.transcribe(
-            audio,
-            beam_size=config.BEAM_SIZE,
-            language=config.LANGUAGE,
-            vad_filter=config.VAD_FILTER,
-        )
-        # `segments` is a lazy generator -- no decoding happens until it is
-        # consumed, so it must be drained before the clock is stopped.
-        text = "".join(segment.text for segment in segments).strip()
+
+        # Stock Whisper has no VAD filter, and confidently transcribes silence
+        # into plausible-looking sentences. Gate on signal level first.
+        rms = float(np.sqrt(np.mean(audio**2))) if audio.size else 0.0
+        if rms < config.SILENCE_RMS_THRESHOLD:
+            return Transcript(
+                text="",
+                language=config.LANGUAGE or "",
+                audio_seconds=audio_seconds,
+                elapsed_seconds=time.perf_counter() - start,
+            )
+
+        result = self.model.transcribe(audio, **self._decode_options())
         elapsed = time.perf_counter() - start
 
         return Transcript(
-            text=text,
-            language=info.language,
+            text=result["text"].strip(),
+            language=result.get("language", config.LANGUAGE or ""),
             audio_seconds=audio_seconds,
             elapsed_seconds=elapsed,
         )

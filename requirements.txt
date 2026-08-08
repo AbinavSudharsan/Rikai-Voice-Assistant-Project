@@ -1,33 +1,34 @@
-# Stage 1: speech-to-text only.
+# Speech-to-text: OpenAI's reference Whisper (this branch), not faster-whisper.
 #
-# Deliberately no torch here -- faster-whisper runs on CTranslate2, not PyTorch.
-# Torch arrives in Stage 3 with Kokoro, and must come from the cu128 index
-# (Blackwell / sm_120 needs CUDA 12.8+; the default PyPI Windows wheel is CPU-only).
+# torch MUST come from the CUDA index, not PyPI -- the PyPI Windows wheel is
+# CPU-only, and this GPU (Blackwell, sm_120) needs a CUDA 12.8+ build anyway:
+#
+#     pip install torch --index-url https://download.pytorch.org/whl/cu130
+#
+# Install that FIRST, then this file, or pip will pull the CPU wheel as a
+# dependency of openai-whisper and everything will silently run on the CPU.
+openai-whisper==20250625
 
-# ctranslate2 >=4.6.3 is what brings CUDA 12.8 / sm_120 support.
-faster-whisper==1.2.1
-ctranslate2>=4.6.3,<5
+# numba (a whisper dependency) caps numpy below 2.5, so numpy is held back here
+# rather than letting pip surprise you with a downgrade later.
+numpy>=2.0,<2.5
 
 # Audio capture and WAV I/O.
 sounddevice==0.5.5
 soundfile==0.14.0
-numpy>=2.0
 
 # Global key hook for push-to-talk.
 pynput==1.8.2
 
-# Talks to the local Ollama server. Arrives transitively via huggingface-hub
-# anyway, but we depend on it directly, so it is pinned directly.
+# Talks to the local Ollama server.
 httpx>=0.28
 
-# CUDA runtime DLLs that CTranslate2 links against. See cuda_dlls.py -- these
-# land in site-packages/nvidia/*/bin, which is not on the DLL search path.
-nvidia-cublas-cu12
-nvidia-cudnn-cu12
+# No nvidia-*-cu12 wheels on this branch: those existed so CTranslate2 could find
+# cuBLAS, and torch bundles its own CUDA runtime. cuda_dlls.py is likewise gone.
 
-# Text-to-speech lives in requirements-gtts.txt -- it cannot go here, because
-# gTTS pins click<8.2 while huggingface-hub needs click>=8.4.2 and pip would
-# refuse to resolve the file at all. See that file for the install command.
+# Text-to-speech lives in requirements-gtts.txt, installed with --no-deps.
+# gTTS returns MP3, which soundfile decodes natively (libsndfile handles MPEG),
+# so no ffmpeg or extra codec package is needed.
 #
-# gTTS returns MP3, which soundfile decodes natively (libsndfile 1.2.2 handles
-# MPEG), so no ffmpeg or extra codec package is needed.
+# Note: stock Whisper needs ffmpeg only for whisper.load_audio() on file paths.
+# We hand it numpy arrays straight from the microphone, so it is not required.
