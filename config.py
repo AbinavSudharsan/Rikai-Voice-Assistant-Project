@@ -76,6 +76,37 @@ KEEP_ALIVE = "10m"
 # Number of past exchanges (user + assistant pairs) to keep in context.
 MAX_HISTORY_TURNS = 8
 
+# --- Text-to-speech -------------------------------------------------------
+
+# NOTE: gTTS is NOT local -- it POSTs the assistant's reply text to Google's
+# translate endpoint and streams back MP3. It is wired in here for testing
+# convenience; Kokoro is the local replacement. Anything the assistant says
+# leaves the machine while this is enabled.
+TTS_ENGINE = "gtts"
+TTS_ENABLED = True
+
+TTS_LANG = "en"
+# Accent, via Google domain: "com" US, "co.uk" British, "com.au" Australian,
+# "ca" Canadian, "co.in" Indian.
+TTS_TLD = "com"
+TTS_SLOW = False
+
+# None = system default output.
+OUTPUT_DEVICE: int | None = None
+
+# Speak sentence-by-sentence as the model writes, rather than waiting for the
+# whole reply. Each gTTS call costs ~0.9 s of network round trip almost
+# regardless of length, so this is what keeps time-to-first-audio low.
+TTS_STREAM_SENTENCES = True
+
+# Don't fire a whole network round trip for "Yes." -- accumulate short
+# fragments until there is enough text to be worth a call.
+MIN_SENTENCE_CHARS = 25
+
+# Safety valve: if the model writes this many characters with no sentence-ending
+# punctuation, speak what we have rather than waiting forever.
+MAX_SENTENCE_CHARS = 240
+
 # --- Audio capture --------------------------------------------------------
 
 # None = system default input. Run scripts/check_env.py to list device indices,

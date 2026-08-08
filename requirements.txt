@@ -24,3 +24,10 @@ httpx>=0.28
 # land in site-packages/nvidia/*/bin, which is not on the DLL search path.
 nvidia-cublas-cu12
 nvidia-cudnn-cu12
+
+# Text-to-speech lives in requirements-gtts.txt -- it cannot go here, because
+# gTTS pins click<8.2 while huggingface-hub needs click>=8.4.2 and pip would
+# refuse to resolve the file at all. See that file for the install command.
+#
+# gTTS returns MP3, which soundfile decodes natively (libsndfile 1.2.2 handles
+# MPEG), so no ffmpeg or extra codec package is needed.

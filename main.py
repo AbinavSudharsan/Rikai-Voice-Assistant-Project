@@ -1,8 +1,10 @@
-"""Stage 2: hold a key, speak, and llama3.1 replies.
+"""Stage 3: hold a key, speak, and the assistant answers out loud.
 
-Stage 3 will pipe the streamed reply into Kokoro so it's spoken aloud. The
-stream loop below is already shaped for that -- chunks arrive incrementally, so
-TTS can start on the first sentence while the model is still writing.
+speech -> Whisper -> llama3.1 -> gTTS -> speech
+
+NOTE: with TTS_ENGINE = "gtts" the loop is not fully local -- reply text is sent
+to Google to be synthesized. Whisper and llama3.1 still run entirely on this
+machine. Swapping in Kokoro closes that gap.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import config
 from audio.capture import PushToTalkRecorder
 from llm.ollama_client import OllamaClient, OllamaError
 from stt.transcriber import Transcriber
+from tts.speaker import Speaker, SpeechError
 
 # Spoken words that reset the conversation instead of being sent to the model.
 RESET_PHRASES = {"reset", "reset conversation", "new conversation", "start over"}
@@ -30,6 +33,11 @@ def main() -> None:
         print(f"error: {exc}")
         sys.exit(1)
     print(f"Ollama ready ({llm.model}).")
+
+    speaker = Speaker() if config.TTS_ENABLED else None
+    if speaker is not None:
+        print(f"TTS ready ({config.TTS_ENGINE}, {config.TTS_LANG}/{config.TTS_TLD}).")
+        print("  note: gTTS sends reply text to Google -- not local.")
 
     print(f"Loading {config.WHISPER_MODEL} on {config.DEVICE}/{config.COMPUTE_TYPE}...")
     transcriber = Transcriber()
@@ -54,20 +62,47 @@ def main() -> None:
                     continue
 
                 print("\nAssistant: ", end="", flush=True)
+                failed = 0
                 try:
-                    for chunk in llm.chat_stream(result.text):
-                        print(chunk, end="", flush=True)
+                    if speaker is not None and config.TTS_STREAM_SENTENCES:
+                        # Printing stays token-by-token; the session speaks each
+                        # sentence as soon as it is complete.
+                        with speaker.stream() as session:
+                            for chunk in llm.chat_stream(result.text):
+                                print(chunk, end="", flush=True)
+                                session.feed(chunk)
+                        failed = len(session.errors)
+                    else:
+                        for chunk in llm.chat_stream(result.text):
+                            print(chunk, end="", flush=True)
+                        if speaker is not None:
+                            # Whole reply in one request: simpler, but nothing is
+                            # audible until the model has finished writing.
+                            speaker.speak(llm.last_stats.text)
                 except OllamaError as exc:
                     print(f"\n     error: {exc}\n")
                     continue
+                except SpeechError as exc:
+                    print(f"\n     speech error: {exc}\n")
+                    continue
 
                 stats = llm.last_stats
-                print(
-                    f"\n     [first word {stats.time_to_first_token:.2f}s, "
-                    f"{stats.total_seconds:.2f}s total, "
-                    f"{stats.tokens_per_second:.0f} tok/s]\n"
+                line = (
+                    f"\n     [reply: first word {stats.time_to_first_token:.2f}s, "
+                    f"{stats.tokens_per_second:.0f} tok/s"
                 )
+                if speaker is not None and config.TTS_STREAM_SENTENCES:
+                    s = speaker.last_stats
+                    line += (
+                        f" | speech: first audio {s.time_to_first_audio:.2f}s, "
+                        f"{s.sentences} sentence(s)"
+                    )
+                    if failed:
+                        line += f", {failed} failed"
+                print(line + "]\n")
         except KeyboardInterrupt:
+            if speaker is not None:
+                speaker.stop()
             print("\nBye.")
 
 
