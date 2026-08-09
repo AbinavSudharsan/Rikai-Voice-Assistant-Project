@@ -1,19 +1,3 @@
-"""Speech output via Kokoro-82M, running locally.
-
-This closes the last hole in the pipeline: nothing leaves the machine. Whisper,
-llama3.1 and now the voice all run here.
-
-Two consequences of dropping gTTS, both good:
-
-* No network round trip. gTTS cost ~0.9 s per call whatever the text; Kokoro's
-  cost scales with how much audio it produces and needs no connection at all.
-* No per-sentence rate limiting to worry about.
-
-The sentence pipeline in SpeechSession below is kept regardless. Kokoro is fast
-but not instant, and generating sentence two while sentence one plays is still
-what keeps the assistant feeling responsive on longer replies.
-"""
-
 from __future__ import annotations
 
 import os
@@ -27,16 +11,8 @@ import sounddevice as sd
 
 import config
 
-# Kokoro pulls its weights through huggingface_hub, which otherwise caches into
-# ~/.cache. Point it at the project's models/ dir like every other model here.
-# Must happen before kokoro is imported.
 os.environ.setdefault("HF_HOME", str(config.MODEL_CACHE_DIR))
 
-# Even with everything cached, huggingface_hub revalidates against the CDN on
-# load -- measured as 12 outbound connections per startup. The loop still works
-# without a network (it falls back to the cache), but it is not *silent*. Once
-# the weights are on disk, switch the hub to offline so it genuinely never
-# reaches out. Left online for the first run so the download can happen.
 _KOKORO_CACHE = config.MODEL_CACHE_DIR / "hub" / "models--hexgrad--Kokoro-82M"
 if config.FORCE_OFFLINE or (config.HF_OFFLINE_WHEN_CACHED and _KOKORO_CACHE.is_dir()):
     os.environ["HF_HUB_OFFLINE"] = "1"
