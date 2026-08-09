@@ -108,7 +108,7 @@ TTS_ENABLED = True
 #   bf_* / bm_*  British  female / male
 # Voices: af_heart af_bella af_nicole af_sarah af_sky am_michael am_adam am_puck
 #         bf_emma bf_isabella bf_alice bm_george bm_lewis bm_daniel bm_fable
-TTS_VOICE = "bm_george"
+TTS_VOICE = "af_heart"
 
 # 1.0 is natural. Below ~0.8 or above ~1.3 starts to sound artificial.
 TTS_SPEED = 1.0
