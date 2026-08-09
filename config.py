@@ -50,6 +50,19 @@ SILENCE_RMS_THRESHOLD = 0.005
 # Keep model weights inside the project instead of ~/.cache.
 MODEL_CACHE_DIR = PROJECT_ROOT / "models"
 
+# --- Staying offline ------------------------------------------------------
+
+# Once Kokoro's weights are cached, stop huggingface_hub revalidating them
+# against the CDN on every startup. Verified: with this on, a full turn makes
+# zero outbound connections; with it off, twelve. Left as "when cached" so the
+# very first run can still download.
+HF_OFFLINE_WHEN_CACHED = True
+
+# Hard offline: never reach the network even if weights are missing. Turn this
+# on to prove the loop is self-contained; a missing model becomes an error
+# instead of a download.
+FORCE_OFFLINE = False
+
 # --- Language model -------------------------------------------------------
 
 OLLAMA_HOST = "http://localhost:11434"
@@ -86,29 +99,37 @@ MAX_HISTORY_TURNS = 8
 
 # --- Text-to-speech -------------------------------------------------------
 
-# NOTE: gTTS is NOT local -- it POSTs the assistant's reply text to Google's
-# translate endpoint and streams back MP3. It is wired in here for testing
-# convenience; Kokoro is the local replacement. Anything the assistant says
-# leaves the machine while this is enabled.
-TTS_ENGINE = "gtts"
+# Kokoro-82M, running locally. Nothing leaves the machine.
+TTS_ENGINE = "kokoro"
 TTS_ENABLED = True
 
-TTS_LANG = "en"
-# Accent, via Google domain: "com" US, "co.uk" British, "com.au" Australian,
-# "ca" Canadian, "co.in" Indian.
-TTS_TLD = "com"
-TTS_SLOW = False
+# The first letter picks the accent and must match the pipeline language pack:
+#   af_* / am_*  American female / male
+#   bf_* / bm_*  British  female / male
+# Voices: af_heart af_bella af_nicole af_sarah af_sky am_michael am_adam am_puck
+#         bf_emma bf_isabella bf_alice bm_george bm_lewis bm_daniel bm_fable
+TTS_VOICE = "bm_george"
+
+# 1.0 is natural. Below ~0.8 or above ~1.3 starts to sound artificial.
+TTS_SPEED = 1.0
+
+# Where Kokoro runs. Measured on this box: CPU manages 2.7x realtime (2.5 s to
+# speak a 7 s sentence -- an audible stall), CUDA manages 41.8x (0.17 s).
+# The GPU cost is smaller than it looks: standalone Kokoro takes ~735 MiB, but
+# most of that is the CUDA context, which Whisper has already paid for. With
+# Whisper loaded first, Kokoro adds only ~80-330 MiB. All three models together
+# peak at ~7.1 of 8.15 GB. Switch to "cpu" if you need that back.
+TTS_DEVICE = "cuda"
 
 # None = system default output.
 OUTPUT_DEVICE: int | None = None
 
 # Speak sentence-by-sentence as the model writes, rather than waiting for the
-# whole reply. Each gTTS call costs ~0.9 s of network round trip almost
-# regardless of length, so this is what keeps time-to-first-audio low.
+# whole reply, so playback starts before generation finishes.
 TTS_STREAM_SENTENCES = True
 
-# Don't fire a whole network round trip for "Yes." -- accumulate short
-# fragments until there is enough text to be worth a call.
+# Merge very short fragments into the next sentence -- one-word utterances give
+# the model no prosodic context and come out clipped.
 MIN_SENTENCE_CHARS = 25
 
 # Safety valve: if the model writes this many characters with no sentence-ending

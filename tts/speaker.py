@@ -1,18 +1,22 @@
-"""Speech output via gTTS.
+"""Speech output via Kokoro-82M, running locally.
 
-WARNING: gTTS is not local. Every reply is POSTed to Google's translate endpoint,
-which returns MP3. It is here because it is trivial to set up and useful for
-testing the end-to-end loop; swapping in Kokoro makes the pipeline fully offline
-without changing this module's interface.
+This closes the last hole in the pipeline: nothing leaves the machine. Whisper,
+llama3.1 and now the voice all run here.
 
-A gTTS call costs roughly 0.9 s of network round trip almost regardless of text
-length, so `speak_stream` overlaps three things: the model still generating,
-one sentence being fetched, and the previous sentence playing.
+Two consequences of dropping gTTS, both good:
+
+* No network round trip. gTTS cost ~0.9 s per call whatever the text; Kokoro's
+  cost scales with how much audio it produces and needs no connection at all.
+* No per-sentence rate limiting to worry about.
+
+The sentence pipeline in SpeechSession below is kept regardless. Kokoro is fast
+but not instant, and generating sentence two while sentence one plays is still
+what keeps the assistant feeling responsive on longer replies.
 """
 
 from __future__ import annotations
 
-import io
+import os
 import queue
 import threading
 import time
@@ -20,18 +24,39 @@ from dataclasses import dataclass
 
 import numpy as np
 import sounddevice as sd
-import soundfile as sf
-from gtts import gTTS
-from gtts.tts import gTTSError
 
 import config
-from tts.text import SentenceBuffer, clean_for_speech
+
+# Kokoro pulls its weights through huggingface_hub, which otherwise caches into
+# ~/.cache. Point it at the project's models/ dir like every other model here.
+# Must happen before kokoro is imported.
+os.environ.setdefault("HF_HOME", str(config.MODEL_CACHE_DIR))
+
+# Even with everything cached, huggingface_hub revalidates against the CDN on
+# load -- measured as 12 outbound connections per startup. The loop still works
+# without a network (it falls back to the cache), but it is not *silent*. Once
+# the weights are on disk, switch the hub to offline so it genuinely never
+# reaches out. Left online for the first run so the download can happen.
+_KOKORO_CACHE = config.MODEL_CACHE_DIR / "hub" / "models--hexgrad--Kokoro-82M"
+if config.FORCE_OFFLINE or (config.HF_OFFLINE_WHEN_CACHED and _KOKORO_CACHE.is_dir()):
+    os.environ["HF_HUB_OFFLINE"] = "1"
+
+from kokoro import KPipeline  # noqa: E402  (must follow the HF_HOME setup)
+
+from tts.text import SentenceBuffer, clean_for_speech  # noqa: E402
 
 _SENTINEL = object()
 
+# Kokoro always produces 24 kHz mono.
+KOKORO_SAMPLE_RATE = 24000
+
+# The voice name's first letter selects the pipeline's language pack:
+# 'a' American English, 'b' British English.
+_LANG_CODE_BY_PREFIX = {"a": "a", "b": "b"}
+
 
 class SpeechError(RuntimeError):
-    """Synthesis failed -- almost always no network, or Google rate-limiting."""
+    """Synthesis failed."""
 
 
 @dataclass
@@ -45,31 +70,55 @@ class SpeechStats:
 class Speaker:
     def __init__(
         self,
-        lang: str = config.TTS_LANG,
-        tld: str = config.TTS_TLD,
-        slow: bool = config.TTS_SLOW,
+        voice: str = config.TTS_VOICE,
+        speed: float = config.TTS_SPEED,
+        tts_device: str = config.TTS_DEVICE,
         device: int | None = config.OUTPUT_DEVICE,
     ) -> None:
-        self.lang = lang
-        self.tld = tld
-        self.slow = slow
+        self.voice = voice
+        self.speed = speed
+        self.tts_device = tts_device
         self.device = device
         self._stop = threading.Event()
         self.last_stats: SpeechStats | None = None
 
+        lang_code = _LANG_CODE_BY_PREFIX.get(voice[:1], "a")
+        # Loading costs a few seconds and downloads ~330 MB the first time, so
+        # it happens once here rather than per utterance.
+        self._pipeline = KPipeline(lang_code=lang_code, device=tts_device)
+
     # --- primitives -------------------------------------------------------
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
-        """Fetch MP3 from Google and decode it to float32 samples."""
-        buffer = io.BytesIO()
+        """Generate speech locally. Returns float32 mono at 24 kHz."""
         try:
-            gTTS(text=text, lang=self.lang, tld=self.tld, slow=self.slow).write_to_fp(buffer)
-        except (gTTSError, OSError) as exc:
-            raise SpeechError(f"gTTS synthesis failed: {exc}") from exc
-        buffer.seek(0)
-        # libsndfile decodes MP3 directly, so no ffmpeg or extra codec needed.
-        audio, sample_rate = sf.read(buffer, dtype="float32")
-        return audio, sample_rate
+            parts = []
+            for result in self._pipeline(text, voice=self.voice, speed=self.speed):
+                # Kokoro 0.9 yields a Result object; older builds yield a
+                # (graphemes, phonemes, audio) tuple.
+                audio = getattr(result, "audio", None)
+                if audio is None and isinstance(result, (tuple, list)):
+                    audio = result[-1]
+                if audio is None:
+                    continue
+                if hasattr(audio, "detach"):  # torch tensor
+                    audio = audio.detach().cpu().numpy()
+                parts.append(np.asarray(audio, dtype=np.float32).reshape(-1))
+        except Exception as exc:  # noqa: BLE001 - surface whatever kokoro raised
+            raise SpeechError(f"Kokoro synthesis failed: {exc}") from exc
+
+        if not parts:
+            raise SpeechError(f"Kokoro produced no audio for {text!r}")
+        return np.concatenate(parts), KOKORO_SAMPLE_RATE
+
+    def warmup(self) -> float:
+        """Absorb the first-call cost so it doesn't land on the first reply."""
+        start = time.perf_counter()
+        try:
+            self.synthesize("Ready.")
+        except SpeechError:
+            pass
+        return time.perf_counter() - start
 
     def play(self, audio: np.ndarray, sample_rate: int) -> None:
         if self._stop.is_set():

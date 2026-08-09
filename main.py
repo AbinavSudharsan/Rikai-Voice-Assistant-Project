@@ -1,10 +1,9 @@
-"""Stage 3: hold a key, speak, and the assistant answers out loud.
+"""A fully local voice assistant.
 
-speech -> Whisper -> llama3.1 -> gTTS -> speech
+speech -> Whisper -> llama3.1 (Ollama) -> Kokoro -> speech
 
-NOTE: with TTS_ENGINE = "gtts" the loop is not fully local -- reply text is sent
-to Google to be synthesized. Whisper and llama3.1 still run entirely on this
-machine. Swapping in Kokoro closes that gap.
+Every stage runs on this machine. Nothing is sent anywhere: once the models are
+downloaded, the whole loop works with the network unplugged.
 """
 
 from __future__ import annotations
@@ -34,14 +33,19 @@ def main() -> None:
         sys.exit(1)
     print(f"Ollama ready ({llm.model}).")
 
-    speaker = Speaker() if config.TTS_ENABLED else None
-    if speaker is not None:
-        print(f"TTS ready ({config.TTS_ENGINE}, {config.TTS_LANG}/{config.TTS_TLD}).")
-        print("  note: gTTS sends reply text to Google -- not local.")
-
     print(f"Loading {config.WHISPER_MODEL} on {config.DEVICE}/{config.COMPUTE_TYPE}...")
     transcriber = Transcriber()
-    print(f"Whisper ready ({transcriber.warmup():.1f}s warmup).\n")
+    print(f"Whisper ready ({transcriber.warmup():.1f}s warmup).")
+
+    speaker = None
+    if config.TTS_ENABLED:
+        print(f"Loading Kokoro ({config.TTS_VOICE} on {config.TTS_DEVICE})...")
+        speaker = Speaker()
+        print(f"Kokoro ready ({speaker.warmup():.1f}s warmup).")
+
+    # Deliberately last: Ollama re-warms once whatever else has claimed VRAM has
+    # claimed it, so warming llama before Whisper and Kokoro load would be wasted.
+    print(f"Warming {llm.model} ({llm.warmup():.1f}s).\n")
 
     with PushToTalkRecorder() as recorder, llm:
         print(f"Hold [{recorder.key_name}] to talk, release to send.")

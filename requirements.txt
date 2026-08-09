@@ -26,9 +26,12 @@ httpx>=0.28
 # No nvidia-*-cu12 wheels on this branch: those existed so CTranslate2 could find
 # cuBLAS, and torch bundles its own CUDA runtime. cuda_dlls.py is likewise gone.
 
-# Text-to-speech lives in requirements-gtts.txt, installed with --no-deps.
-# gTTS returns MP3, which soundfile decodes natively (libsndfile handles MPEG),
-# so no ffmpeg or extra codec package is needed.
+# Text-to-speech: Kokoro-82M, running locally. Pulls misaki (grapheme-to-phoneme),
+# which brings spacy and espeakng-loader. espeakng-loader ships the espeak-ng
+# binaries inside the wheel, so there is no system package to install.
 #
+# Kokoro requires Python <3.13 -- that constraint is why this project is on 3.12.
+kokoro==0.9.4
+
 # Note: stock Whisper needs ffmpeg only for whisper.load_audio() on file paths.
 # We hand it numpy arrays straight from the microphone, so it is not required.

@@ -86,6 +86,28 @@ class OllamaClient:
     def reset(self) -> None:
         self.history.clear()
 
+    def warmup(self) -> float:
+        """Absorb the first-request cost without touching conversation history.
+
+        Ollama re-warms when another process claims VRAM, so the first request
+        *after* Whisper and Kokoro load costs ~2.5 s where later ones cost ~0.3 s.
+        Calling this once at startup, after the other models are resident, keeps
+        that off the user's first real question.
+        """
+        start = time.perf_counter()
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "options": {"num_ctx": config.NUM_CTX, "num_predict": 1},
+        }
+        try:
+            self._client.post("/api/chat", json=payload).raise_for_status()
+        except httpx.HTTPError as exc:
+            raise OllamaError(f"Ollama warmup failed: {exc}") from exc
+        return time.perf_counter() - start
+
     def _messages(self, user_text: str) -> list[dict[str, str]]:
         # Trim oldest exchanges first so long sessions can't grow the prompt
         # past NUM_CTX and start evicting the system prompt.
